@@ -436,6 +436,46 @@ export class AgentSender {
     const goneAfterSend = (at: ResolvedTarget | null) =>
       terminating && hasEnteredRound(trace) && isAgentGone(at);
     let exitDialogEnters = 0;
+    const awaitExitAfterBoxCleared = (attempt: number): SendResult | null => {
+      const t = this.timings;
+      const startedAt = Date.now();
+      const deadline = startedAt + t.exitDialogGoneTimeoutMs;
+      while (true) {
+        const at = this.resolve();
+        if (isAgentGone(at))
+          return {
+            ok: true,
+            attempts: attempt,
+            trace,
+            evidence: "herdr-agent-gone",
+          };
+        if (
+          exitDialogEnters < EXIT_DIALOG_MAX_ENTERS &&
+          at?.agentStatus === "blocked" &&
+          EXIT_DIALOG_RE.test(this.herdr.readVisible(pane))
+        ) {
+          const dialogStartedAt = Date.now();
+          this.herdr.agentSendKeys(pane, "Enter");
+          exitDialogEnters++;
+          const gone = this.waitAgentGone(t.exitDialogGoneTimeoutMs);
+          mark(attempt, "dialog", dialogStartedAt, gone ? "ok" : "timeout");
+          return gone
+            ? {
+                ok: true,
+                attempts: attempt,
+                trace,
+                evidence: "herdr-agent-gone",
+              }
+            : null;
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          mark(attempt, "dialog", startedAt, "timeout");
+          return null;
+        }
+        sleepSync(Math.min(remaining, t.inputReadyPollMs));
+      }
+    };
     for (let attempt = 1; attempt <= SEND_MAX_ATTEMPTS; attempt++) {
       attempts = attempt;
       const aliveStartedAt = Date.now();
@@ -479,7 +519,16 @@ export class AgentSender {
         sleepSync(t.slashSubmitFloorMs);
         if (this.pollBox(pane, t.landingTimeoutMs, (b) => b === "") === "") {
           mark(attempt, "enter", enterStartedAt, "ok");
-          return { ok: true, attempts, trace, evidence: "claude-box-cleared" };
+          if (!terminating)
+            return {
+              ok: true,
+              attempts,
+              trace,
+              evidence: "claude-box-cleared",
+            };
+          const exited = awaitExitAfterBoxCleared(attempt);
+          if (exited) return exited;
+          break;
         }
         mark(attempt, "enter", enterStartedAt, "timeout");
         continue;
@@ -490,7 +539,16 @@ export class AgentSender {
         this.herdr.agentSendKeys(pane, "Enter");
         if (this.pollBox(pane, t.landingTimeoutMs, (b) => b === "") === "") {
           mark(attempt, "enter", enterStartedAt, "ok");
-          return { ok: true, attempts, trace, evidence: "claude-box-cleared" };
+          if (!terminating)
+            return {
+              ok: true,
+              attempts,
+              trace,
+              evidence: "claude-box-cleared",
+            };
+          const exited = awaitExitAfterBoxCleared(attempt);
+          if (exited) return exited;
+          break;
         }
         mark(attempt, "enter", enterStartedAt, "timeout");
         continue;

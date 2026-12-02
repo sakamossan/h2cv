@@ -347,7 +347,7 @@ function boxClearedUnverifiedHerdr() {
 }
 describe("h2cv send (ターンを始めないコマンド)", () => {
   it("box クリアの確認で ok:true + evidence を返す", () => {
-    const r = run(["send", "--pane", PANE, "/exit"], liveHerdr());
+    const r = run(["send", "--pane", PANE, "/clear"], liveHerdr());
     expect(r.exitCode).toBe(0);
     expect(JSON.parse(r.stdout)).toMatchObject({
       ok: true,
@@ -681,7 +681,7 @@ describe("h2cv output contract (#1823)", () => {
     },
     {
       name: "send box-cleared ok",
-      argv: ["send", "--pane", PANE, "/exit"],
+      argv: ["send", "--pane", PANE, "/clear"],
       herdr: liveHerdr,
       ok: true,
     },
