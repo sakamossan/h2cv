@@ -34,6 +34,21 @@ function herdr(over: Partial<HerdrSendPort> = {}): HerdrSendPort {
     ...over,
   };
 }
+function exitingHerdr(
+  over: Partial<HerdrSendPort> = {},
+  typed: string[] = [],
+): HerdrSendPort {
+  let exited = false;
+  return herdr({
+    paneRun: (_pane: string, text: string) => {
+      typed.push(text);
+      if (text.trim() === "/exit") exited = true;
+    },
+    agentGet: () =>
+      exited ? null : { agent: "claude", agent_status: "idle", pane_id: PANE },
+    ...over,
+  });
+}
 describe("selfSend (武装モード)", () => {
   it("watcher を起こして armed を返す (この時点では何も撃っていない)", () => {
     const e = env();
@@ -101,13 +116,13 @@ describe("selfSend (武装モード)", () => {
 });
 describe("selfSend (watcher モード)", () => {
   it("idle 到達 + 入力欄が空なら送出して成功する", () => {
-    const r = selfSend(["--watch", "/exit"], herdr(), env());
+    const r = selfSend(["--watch", "/exit"], exitingHerdr(), env());
     expect(r).toMatchObject({
       ok: true,
       payload: {
         target: PANE,
         prompts: ["/exit"],
-        sent: [{ prompt: "/exit", evidence: "claude-box-cleared" }],
+        sent: [{ prompt: "/exit", evidence: "herdr-agent-gone" }],
       },
     });
   });
@@ -126,11 +141,7 @@ describe("selfSend (watcher モード)", () => {
     const typed: string[] = [];
     const r = selfSend(
       ["--watch", "/rename [exiting]my-session", "/exit"],
-      herdr({
-        paneRun: (_pane: string, text: string) => {
-          typed.push(text);
-        },
-      }),
+      exitingHerdr({}, typed),
       env(),
     );
     expect(r).toMatchObject({
@@ -143,7 +154,7 @@ describe("selfSend (watcher モード)", () => {
             prompt: "/rename [exiting]my-session",
             evidence: "claude-box-cleared",
           },
-          { prompt: "/exit", evidence: "claude-box-cleared" },
+          { prompt: "/exit", evidence: "herdr-agent-gone" },
         ],
       },
     });
@@ -204,7 +215,7 @@ describe("selfSend (watcher モード)", () => {
   it("shell を残したまま idle になったセッションへ締めの /exit を送出する", () => {
     const r = selfSend(
       ["--watch", "/exit"],
-      herdr({
+      exitingHerdr({
         agentExplain: () => ({
           state: "idle",
           matchedRule: {
@@ -227,7 +238,7 @@ describe("selfSend (watcher モード)", () => {
       ok: true,
       payload: {
         prompts: ["/exit"],
-        sent: [{ prompt: "/exit", evidence: "claude-box-cleared" }],
+        sent: [{ prompt: "/exit", evidence: "herdr-agent-gone" }],
       },
     });
   });

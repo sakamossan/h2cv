@@ -362,9 +362,9 @@ export const PROBLEMS = {
     symptom:
       "An /exit stops in front of a confirmation dialog, and the pane stays blocked, holding its lane",
     mechanism:
-      "With a background shell still alive, recent claude versions answer /exit with a confirmation dialog. Its footer makes herdr classify the pane as blocked, and the next round of box-clear verification reads the dialog as a foreign residual and leaves the loop at once",
+      "With a background shell still alive, recent claude versions answer /exit with a confirmation dialog. Its footer makes herdr classify the pane as blocked. On claude 2.1.246 the next round of box-clear verification read the dialog as a foreign residual and left the loop at once; on claude 2.1.332 the box reads as empty while the dialog is shown, so a cleared box alone reported success with the dialog still standing",
     defence:
-      "Only on a round after a terminating command was typed, press Enter once on the conjunction of blocked and the frozen wording, taking the default choice that stops the tasks. Beyond the cap nothing is pressed and it falls back to the existing classification",
+      "After a terminating command was typed, never take the cleared box as success: wait for claude to leave the terminal, and press Enter once on the conjunction of blocked and the frozen wording, taking the default choice that stops the tasks. Beyond the cap nothing is pressed and it falls back to the existing classification (submitted-late once the box has cleared)",
     stage: "dialog (send)",
   },
   P31: {
@@ -647,14 +647,14 @@ export const SEND_STAGES = [
     kind: "act+verify",
     observes: ["herdr-agent-status", "claude-screen"],
     predicate:
-      "on a round after a terminating command was typed, agent_status is blocked (primary) and the frozen exit-dialog wording is on the visible frame (conjunction). If both hold, press Enter once, taking the default choice that stops the background tasks, then wait for claude to leave the terminal",
+      "after a terminating command was typed, agent_status is blocked (primary) and the frozen exit-dialog wording is on the visible frame (conjunction). Evaluated in two places: at the top of a later round when the box still reads as a residual, and right after the box clears, where a terminating command keeps polling until claude leaves the terminal instead of taking the cleared box as success. If both hold, press Enter once (shared cap across both places), taking the default choice that stops the background tasks, then wait for claude to leave the terminal",
     maxAttempts: `${EXIT_DIALOG_MAX_ENTERS}`,
     interval: budget("inputReadyPollMs"),
     timeout: budget("exitDialogGoneTimeoutMs"),
     onLimit:
-      "fail-open: nothing is pressed and the round falls to the box stage's foreign branch",
+      "fail-open: nothing is pressed. At the top of a round it falls to the box stage's foreign branch; after the box cleared it records dialog timeout and goes to the terminal snapshot, which classifies as submitted-late",
     advice:
-      "Only evaluated for terminating commands. A dialog row followed by evidence herdr-agent-gone means the confirmation was answered; a round that reaches the foreign branch instead means either the wording moved or something other than the exit dialog is blocking the pane",
+      "Only evaluated for terminating commands, whose success is always evidence herdr-agent-gone. A dialog ok row means the confirmation was answered. A dialog timeout row with lastAgentStatus blocked means either the wording moved or something other than the exit dialog is blocking the pane; with any other status claude accepted the command but has not exited yet (for example a command queued behind a running turn)",
     defends: ["P30", "P27"],
   },
   {

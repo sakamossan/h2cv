@@ -1,51 +1,73 @@
 # h2cv (herdr sends to claude verifiably)
 
-Hand Claude Code a job that is bigger than one session — or one you want done while you are away — and let it start the extra Claude Code sessions it needs, with each instruction verified as delivered.
-
-<a href="https://github.com/sakamossan/h2cv-demo"><img src="https://github.com/sakamossan/h2cv-demo/releases/download/demo-assets/demo.gif" alt="A Claude Code session starting three Claude Code sessions with h2cv" /></a>
-
-## What it's for
-
-- **Run work while you are away.** A timer starts a claude session at 09:00 with a skill to run, and the result is waiting in its pane when you sit down.
-- **Split a job across sessions.** One session plans and starts reviewers or implementers in parallel panes, instead of doing everything in one context.
-- **Assign roles.** A long-lived session hands follow-up work to a fresh session with a clean context, instead of carrying everything forever.
-
-All of these need one claude session (or a script) to start another claude session and type into it. h2cv is the one command that does that and tells you, in JSON, whether it worked.
+Launch interactive Claude Code sessions from the command line, without `claude -p`. Call it from a script, cron, or a systemd timer, and still answer the session from Remote Control or herdr.
 
 It runs on top of [herdr](https://herdr.dev), a terminal workspace manager for AI coding agents: herdr owns the tabs and panes the sessions live in, and `herdr server` is its headless server.
 
-## Try it in 60 seconds
+## Replace `claude -p`
 
-You need `herdr` and `claude` on `PATH`, a running `herdr server`, and a directory you have opened claude in before (a new directory shows the workspace-trust dialog, and h2cv stops with `untrusted-workspace` rather than answer it for you).
-
-```bash
-npm install -g h2cv
-h2cv launch --cwd ~/your-project --prompt 'Say hello in one sentence, then stop.'
-```
-
-A new tab named after the directory appears in herdr, claude starts in it, and the prompt is typed and submitted. A few seconds later the command prints one JSON document with `ok: true`, the `pane` the session lives in, and the generated `agentName`. Switch to that tab and claude has already answered. Close the tab when you are done; h2cv leaves it open on purpose.
-
-The more common way to use it is to hand it to an agent and let it read its own manual. `h2cv --help` is a machine-readable command catalog and `h2cv explain` is the mechanics; both are written to be consumed by an LLM and relayed to you.
+Many tools start Claude Code with `claude -p`. If yours starts a job and leaves it to run, you can swap that call for an interactive session:
 
 ```bash
-claude -p '
-  Using the `npx h2cv` command,
-  start another Claude Code session with --remote-control.
-  Read `npx h2cv --help` first.'
+# before
+claude -p 'Review the changes on this branch'
+
+# after
+h2cv launch --cwd "$PWD" --prompt 'Review the changes on this branch' -- --remote-control
 ```
 
-## Why this needs a tool
+What you get in return:
 
-herdr ships a skill file for AI agents, and asking claude to "type this into the other pane" looks like it should be enough. In practice the instruction arrives on the fourth attempt, or twice, and the agent spends your tokens and your waiting time on pane ids and screen dumps instead of the work. You end up checking on it because nothing seems to be happening. Two examples of what goes wrong in the Claude input box:
+- **Permission prompts wait for you.** Unless you configure something to approve them, `claude -p` denies tool calls that need approval. An interactive session stops and asks.
+- **You can answer from your phone.** Start the session with Remote Control on, as above, and permission prompts and `AskUserQuestion` questions can be answered from claude.ai or the Claude app (this needs a claude.ai plan, not an API key). You can also open the pane in herdr and answer there.
+- **The session stays open.** Read what it did, then give it the next instruction in the same conversation.
 
-- **The completion menu eats your Enter.** A prompt that starts with `/review` opens the completion menu, and the Enter that should submit it only closes the menu. The body sits in the box, and sending the whole message again creates a duplicate.
-- **An "empty" box is not blank.** Claude Code fills an empty input box with a dim placeholder hint, so a reader that waits for the box to clear can misread the hint as typed text and wait forever.
+h2cv does not print Claude's answer. `h2cv launch` exits once the prompt is verified as submitted and prints a JSON launch report, so a script that reads the answer from the stdout of `claude -p` cannot be swapped as is.
 
-No single retry or sleep fixes these; each one needs its own check of the screen.
+## Run it from cron or a systemd timer
 
-<a href="https://imgflip.com/i/ayqhq9"><img src="https://i.imgflip.com/ayqhq9.jpg" alt="Just use if statements." /></a>
+`launch` is one command that starts a session, delivers the first prompt, and exits, so anything that can run a command can start a session.
 
-h2cv runs those checks deterministically and reports the state it observed. `h2cv explain failure-modes` lists every failure mode it defends against, its mitigation, and the documentation topic for it. claude and herdr change often, and h2cv is the compatibility layer that absorbs those changes.
+With cron (cron starts with a minimal `PATH`, so set one that includes h2cv, herdr, claude and Node.js):
+
+```cron
+PATH=/home/you/.local/bin:/usr/local/bin:/usr/bin:/bin
+0 9 * * * h2cv launch --cwd /home/you/project --prompt '/standup' -- --remote-control morning-session
+```
+
+With a systemd user service and the timer that fires it:
+
+```ini
+# ~/.config/systemd/user/standup-morning.service
+# If you keep the herdr server in a unit of your own, point Requires=/After= at it here.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env h2cv launch \
+  --cwd /home/you/project \
+  --agent-name morning-session \
+  --prompt '/standup Take stock of what happened last night.' \
+  -- \
+    --model claude-sonnet-5 \
+    --remote-control morning-session \
+    -n morning-session
+```
+
+```ini
+# ~/.config/systemd/user/standup-morning.timer
+[Timer]
+OnCalendar=*-*-* 09:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+systemctl --user enable --now standup-morning.timer
+```
+
+`launch` never closes the tab it created, so the session is still sitting in its pane — with the skill run behind it — when you get to the machine. The unit's own exit status is the startup verdict: the launch JSON goes to the journal, and a startup that could not be verified fails the unit rather than leaving a silent pane.
 
 ## Requirements
 
@@ -138,52 +160,40 @@ h2cv explain send-unverified # or an error code you just received
 
 ## Examples
 
-### Start a skill session on a schedule
+### Give a launched session its next instruction
 
-`launch` is one command that starts a session, delivers the first prompt, and exits — so anything that can run a command can start a skill session, with no agent in the loop. A systemd user service and the timer that fires it:
-
-```ini
-# ~/.config/systemd/user/standup-morning.service
-# If you keep the herdr server in a unit of your own, point Requires=/After= at it here.
-
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/env h2cv launch \
-  --cwd /home/you/project \
-  --agent-name morning-session \
-  --prompt '/standup Take stock of what happened last night.' \
-  -- \
-    --model claude-sonnet-5 \
-    --remote-control morning-session \
-    -n morning-session
-```
-
-```ini
-# ~/.config/systemd/user/standup-morning.timer
-[Timer]
-OnCalendar=*-*-* 09:00:00
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-```
+Keep the `pane` from the launch JSON and send to it later:
 
 ```bash
-systemctl --user enable --now standup-morning.timer
+pane=$(h2cv launch --cwd ~/your-project --prompt 'Run the tests and fix what fails.' | jq -r .pane)
+
+# later, in the same conversation
+h2cv send --pane "$pane" 'Now summarize what you changed.'
 ```
 
-`launch` never closes the tab it created, so the session is still sitting in its pane — with the skill run behind it — when you get to the machine. The unit's own exit status is the startup verdict: the launch JSON goes to the journal, and a startup that could not be verified fails the unit rather than leaving a silent pane.
+## Why this needs a tool
 
-### Have a running session start another one and run a skill
+herdr ships a skill file for AI agents, and asking claude to "type this into the other pane" looks like it should be enough. In practice the instruction arrives on the fourth attempt, or twice, and the agent spends your tokens and your waiting time on pane ids and screen dumps instead of the work. You end up checking on it because nothing seems to be happening. Two examples of what goes wrong in the Claude input box:
 
-An agent that has read `h2cv --help` can open a pane, start a session in it, and hand that session a skill to run, all from one prompt.
+- **The completion menu eats your Enter.** A prompt that starts with `/review` opens the completion menu, and the Enter that should submit it only closes the menu. The body sits in the box, and sending the whole message again creates a duplicate.
+- **An "empty" box is not blank.** Claude Code fills an empty input box with a dim placeholder hint, so a reader that waits for the box to clear can misread the hint as typed text and wait forever.
+
+No single retry or sleep fixes these; each one needs its own check of the screen.
+
+<a href="https://imgflip.com/i/ayqhq9"><img src="https://i.imgflip.com/ayqhq9.jpg" alt="Just use if statements." /></a>
+
+h2cv runs those checks deterministically and reports the state it observed. `h2cv explain failure-modes` lists every failure mode it defends against, its mitigation, and the documentation topic for it. claude and herdr change often, and h2cv is the compatibility layer that absorbs those changes.
+
+## Try it in 60 seconds
+
+You need `herdr` and `claude` on `PATH`, a running `herdr server`, and a directory you have opened claude in before (a new directory shows the workspace-trust dialog, and h2cv stops with `untrusted-workspace` rather than answer it for you).
 
 ```bash
-claude -p '
-  Using the `npx h2cv` command,
-  launch another Claude Code session in a new pane
-  and have it run the `/review` skill.'
+npm install -g h2cv
+h2cv launch --cwd ~/your-project --prompt 'Say hello in one sentence, then stop.'
 ```
+
+A new tab named after the directory appears in herdr, claude starts in it, and the prompt is typed and submitted. A few seconds later the command prints one JSON document with `ok: true`, the `pane` the session lives in, and the generated `agentName`. Switch to that tab and claude has already answered. Close the tab when you are done; h2cv leaves it open on purpose.
 
 ## Documentation
 

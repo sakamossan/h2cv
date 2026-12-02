@@ -554,7 +554,7 @@ describe("AgentSender.send の box read-back ポーリング (#1752)", () => {
       }),
     } satisfies HerdrSendPort;
     expect(
-      sender(herdr, { slashSubmitFloorMs: FLOOR_MS }).send("/exit"),
+      sender(herdr, { slashSubmitFloorMs: FLOOR_MS }).send("/clear"),
     ).toEqual(
       clearedOk(
         "claude-box-cleared",
@@ -1228,7 +1228,7 @@ describe("AgentSender.clearPrompt", () => {
 describe("AgentSender.send の box クリア検証 (#1699)", () => {
   it("任意のコマンドを受け取り、TUI 補完メニュー対策の末尾スペースを内側で付ける", () => {
     const herdr = boxHerdr({ read: () => "" });
-    expect(sender(herdr).send("/exit")).toEqual(
+    expect(sender(herdr).send("/rename foo")).toEqual(
       clearedOk(
         "claude-box-cleared",
         1,
@@ -1238,11 +1238,11 @@ describe("AgentSender.send の box クリア検証 (#1699)", () => {
         "1 enter:ok",
       ),
     );
-    expect(herdr.paneRun).toHaveBeenCalledWith(PANE, "/exit ");
+    expect(herdr.paneRun).toHaveBeenCalledWith(PANE, "/rename foo ");
   });
   it("末尾スペース付きで渡されても二重に付けない", () => {
     const herdr = boxHerdr({ read: () => "" });
-    expect(sender(herdr).send("/exit ")).toEqual(
+    expect(sender(herdr).send("/rename foo ")).toEqual(
       clearedOk(
         "claude-box-cleared",
         1,
@@ -1252,7 +1252,7 @@ describe("AgentSender.send の box クリア検証 (#1699)", () => {
         "1 enter:ok",
       ),
     );
-    expect(herdr.paneRun).toHaveBeenCalledWith(PANE, "/exit ");
+    expect(herdr.paneRun).toHaveBeenCalledWith(PANE, "/rename foo ");
   });
 });
 function boxClearedFailure(result: SendResult) {
@@ -1379,11 +1379,21 @@ describe("AgentSender.send の終端コマンド判定 (#1916)", () => {
       ),
     );
   });
-  it("box が先に空へ戻ったケースは evidence=claude-box-cleared", () => {
-    const herdr = boxHerdr({ read: () => "" });
+  it("box が先に空へ戻ったら、claude の終了まで待って evidence=herdr-agent-gone (#4513)", () => {
+    let exited = false;
+    let resolvesAfterRun = 0;
+    const herdr = {
+      ...boxHerdr({
+        read: () => "",
+        pane: () => (exited && ++resolvesAfterRun > 1 ? null : PANE),
+      }),
+      paneRun: vi.fn(() => {
+        exited = true;
+      }),
+    } satisfies HerdrSendPort;
     expect(sender(herdr).send("/exit")).toEqual(
       clearedOk(
-        "claude-box-cleared",
+        "herdr-agent-gone",
         1,
         "1 alive:ok",
         "1 box:ok",
@@ -1391,6 +1401,27 @@ describe("AgentSender.send の終端コマンド判定 (#1916)", () => {
         "1 enter:ok",
       ),
     );
+    expect(herdr.agentSendKeys).not.toHaveBeenCalled();
+  });
+  it("box が空になっても終了もダイアログも観測できなければ submitted-late で失敗 (#4513)", () => {
+    const herdr = boxHerdr({ read: () => "" });
+    const result = sender(herdr).send("/exit");
+    expect(result).toMatchObject({
+      ok: false,
+      reason: "unverified",
+      verify: "claude-box-cleared",
+      attempts: 1,
+      sendVerdict: "submitted-late",
+      boxBody: "",
+    });
+    expect(marks(result.trace)).toEqual([
+      "1 alive:ok",
+      "1 box:ok",
+      "1 type:ok",
+      "1 enter:ok",
+      "1 dialog:timeout",
+    ]);
+    expect(herdr.agentSendKeys).not.toHaveBeenCalled();
   });
   it("撃つ前から消えている /exit は agent-vanished のまま", () => {
     const herdr = boxHerdr({ read: () => "", pane: () => null });
@@ -1580,7 +1611,7 @@ describe("detection の同梱 (#1864)", () => {
     expect(sender(herdr).send(TEXT)).toMatchObject({ detection: null });
   });
 });
-describe("AgentSender.send の exit ダイアログ段 (#2608)", () => {
+describe("AgentSender.send の exit ダイアログ段 (#2608 / #4513)", () => {
   const EXIT_DIALOG = [
     "  Background work is running",
     "  The following will stop when you exit:",
@@ -1598,6 +1629,7 @@ describe("AgentSender.send の exit ダイアログ段 (#2608)", () => {
       status?: string;
       visible?: string;
       sticky?: boolean;
+      legacyBox?: boolean;
     } = {},
   ) {
     let phase: "prompt" | "dialog" | "exited" = "prompt";
@@ -1608,15 +1640,11 @@ describe("AgentSender.send の exit ダイアログ段 (#2608)", () => {
         read: () =>
           phase === "exited"
             ? null
-            : phase === "dialog"
+            : phase === "dialog" && opts.legacyBox
               ? "Background work is running / shell · sleep 1800"
               : "",
         pane: () => (phase === "exited" ? null : PANE),
         status: () => (phase === "dialog" ? status : "idle"),
-        onSendKeys: (keys) => {
-          if (keys === "Enter" && phase === "dialog" && !opts.sticky)
-            phase = "exited";
-        },
       }),
       readVisible: vi.fn(() => (phase === "dialog" ? visible : "")),
       paneRun: vi.fn(() => {
@@ -1628,8 +1656,24 @@ describe("AgentSender.send の exit ダイアログ段 (#2608)", () => {
       }),
     } satisfies HerdrSendPort;
   }
-  it("blocked + 凍結文言なら Enter を 1 回撃って agent-gone に着地する", () => {
+  it("box が空に読めても、blocked + 凍結文言なら Enter を 1 回撃って agent-gone に着地する (#4513)", () => {
     const herdr = dialogHerdr();
+    expect(sender(herdr).send("/exit")).toEqual(
+      clearedOk(
+        "herdr-agent-gone",
+        1,
+        "1 alive:ok",
+        "1 box:ok",
+        "1 type:ok",
+        "1 enter:ok",
+        "1 dialog:ok",
+      ),
+    );
+    expect(herdr.agentSendKeys).toHaveBeenCalledTimes(1);
+    expect(herdr.agentSendKeys).toHaveBeenCalledWith(PANE, "Enter");
+  });
+  it("box に残留が読める形 (#2608 当時) は周ループ先頭の dialog stage で確定する", () => {
+    const herdr = dialogHerdr({ legacyBox: true });
     expect(sender(herdr).send("/exit")).toEqual(
       clearedOk(
         "herdr-agent-gone",
@@ -1643,30 +1687,51 @@ describe("AgentSender.send の exit ダイアログ段 (#2608)", () => {
       ),
     );
     expect(herdr.agentSendKeys).toHaveBeenCalledTimes(1);
-    expect(herdr.agentSendKeys).toHaveBeenCalledWith(PANE, "Enter");
   });
-  it("blocked でも凍結文言が無ければ撃たず、現行どおり foreign で終わる", () => {
+  it("blocked でも凍結文言が無ければ撃たず、上限で submitted-late に落ちる", () => {
     const herdr = dialogHerdr({ visible: "Do you want to proceed?" });
-    expect(sender(herdr).send("/exit")).toMatchObject({
+    const result = sender(herdr).send("/exit");
+    expect(result).toMatchObject({
       ok: false,
       reason: "unverified",
       verify: "claude-box-cleared",
-      sendVerdict: "submitted-unconfirmed",
+      sendVerdict: "submitted-late",
       lastAgentStatus: "blocked",
     });
+    expect(marks(result.trace).at(-1)).toBe("1 dialog:timeout");
     expect(herdr.agentSendKeys).not.toHaveBeenCalled();
   });
   it("凍結文言があっても blocked でなければ撃たない", () => {
     const herdr = dialogHerdr({ status: "idle" });
-    expect(sender(herdr).send("/exit")).toMatchObject({
+    const result = sender(herdr).send("/exit");
+    expect(result).toMatchObject({
       ok: false,
       reason: "unverified",
-      sendVerdict: "submitted-unconfirmed",
+      sendVerdict: "submitted-late",
     });
+    expect(marks(result.trace).at(-1)).toBe("1 dialog:timeout");
     expect(herdr.agentSendKeys).not.toHaveBeenCalled();
   });
   it("ダイアログが消えなくても Enter は上限の 1 回まで (fail-open)", () => {
     const herdr = dialogHerdr({ sticky: true });
+    const result = sender(herdr).send("/exit");
+    expect(result).toMatchObject({
+      ok: false,
+      reason: "unverified",
+      sendVerdict: "submitted-late",
+      lastAgentStatus: "blocked",
+    });
+    expect(marks(result.trace)).toEqual([
+      "1 alive:ok",
+      "1 box:ok",
+      "1 type:ok",
+      "1 enter:ok",
+      "1 dialog:timeout",
+    ]);
+    expect(herdr.agentSendKeys).toHaveBeenCalledTimes(EXIT_DIALOG_MAX_ENTERS);
+  });
+  it("残留が読める形でもダイアログが消えなければ Enter は上限の 1 回まで", () => {
+    const herdr = dialogHerdr({ sticky: true, legacyBox: true });
     const result = sender(herdr).send("/exit");
     expect(result).toMatchObject({
       ok: false,
@@ -1686,8 +1751,31 @@ describe("AgentSender.send の exit ダイアログ段 (#2608)", () => {
     ]);
     expect(herdr.agentSendKeys).toHaveBeenCalledTimes(EXIT_DIALOG_MAX_ENTERS);
   });
-  it("非終端コマンド (/clear) では段そのものを評価しない", () => {
+  it("非終端コマンド (/clear) は終了待ちに入らず、box クリアで成功する", () => {
     const herdr = dialogHerdr();
+    const result = sender(herdr).send("/clear");
+    expect(result).toEqual(
+      clearedOk(
+        "claude-box-cleared",
+        1,
+        "1 alive:ok",
+        "1 box:ok",
+        "1 type:ok",
+        "1 enter:ok",
+      ),
+    );
+    expect(herdr.agentSendKeys).not.toHaveBeenCalled();
+  });
+  it("非終端コマンド (/rename) も終了待ちに入らない", () => {
+    const herdr = dialogHerdr();
+    expect(sender(herdr).send("/rename foo")).toMatchObject({
+      ok: true,
+      evidence: "claude-box-cleared",
+    });
+    expect(herdr.agentSendKeys).not.toHaveBeenCalled();
+  });
+  it("残留が読める形でも非終端コマンド (/clear) では段そのものを評価しない", () => {
+    const herdr = dialogHerdr({ legacyBox: true });
     const result = sender(herdr).send("/clear");
     expect(result).toMatchObject({
       ok: false,
